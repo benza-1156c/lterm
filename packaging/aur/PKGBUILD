@@ -3,7 +3,7 @@
 # AUR PKGBUILD. Publish this file to the AUR package `lterm`
 # (https://aur.archlinux.org/lterm), then `yay -S lterm` works.
 pkgname=lterm
-pkgver=0.2.1
+pkgver=0.2.2
 pkgrel=1
 pkgdesc="Lightweight tabbed terminal with session restore and MCP support"
 arch=('x86_64' 'aarch64')

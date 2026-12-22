@@ -11,7 +11,7 @@
 # and drop the `cd "$startdir/../.."` lines.)
 
 pkgname=lterm
-pkgver=0.2.1
+pkgver=0.2.2
 pkgrel=1
 pkgdesc="Lightweight tabbed terminal with session restore"
 arch=('x86_64' 'aarch64')
