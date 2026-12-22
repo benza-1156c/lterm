@@ -50,6 +50,7 @@ pub struct App {
     tab_filter: String,
     control_rx: Option<Receiver<control::server::Incoming>>,
     owns_control_socket: bool,
+    icon: Option<egui::TextureHandle>,
 }
 
 impl App {
@@ -92,6 +93,7 @@ impl App {
             tab_filter: String::new(),
             control_rx,
             owns_control_socket,
+            icon: load_icon_texture(&cc.egui_ctx),
         };
 
         for tab in session.tabs {
@@ -305,7 +307,7 @@ impl App {
             .get(self.active)
             .map(|tab| tab.title.clone())
             .unwrap_or_else(|| "lterm".to_owned());
-        let action = title_bar::show(ui, &title, self.custom_frame);
+        let action = title_bar::show(ui, &title, self.icon.as_ref(), self.custom_frame);
 
         if action.toggle_sidebar {
             self.sidebar_open = !self.sidebar_open;
@@ -726,4 +728,14 @@ fn display_path(path: PathBuf) -> String {
 
 fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+fn load_icon_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let png = include_bytes!("../packaging/icons/hicolor/64x64/apps/lterm.png");
+    let data = eframe::icon_data::from_png_bytes(png).ok()?;
+    let image = egui::ColorImage::from_rgba_unmultiplied(
+        [data.width as usize, data.height as usize],
+        &data.rgba,
+    );
+    Some(ctx.load_texture("lterm-icon", image, egui::TextureOptions::LINEAR))
 }

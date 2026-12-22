@@ -25,7 +25,12 @@ pub enum WindowAction {
     Close,
 }
 
-pub fn show(ui: &mut Ui, title: &str, custom_frame: bool) -> TitleBarAction {
+pub fn show(
+    ui: &mut Ui,
+    title: &str,
+    icon: Option<&egui::TextureHandle>,
+    custom_frame: bool,
+) -> TitleBarAction {
     if custom_frame {
         let drag = ui.interact(
             ui.max_rect(),
@@ -50,7 +55,10 @@ pub fn show(ui: &mut Ui, title: &str, custom_frame: bool) -> TitleBarAction {
             action.toggle_sidebar = true;
         }
 
-        ui.add_space(6.0);
+        if let Some(icon) = icon {
+            ui.add(egui::Image::new(icon).fit_to_exact_size(Vec2::splat(16.0)));
+        }
+        ui.add_space(4.0);
         ui.label(RichText::new(title).color(theme::MUTED).size(12.0));
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

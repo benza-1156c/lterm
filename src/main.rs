@@ -14,7 +14,7 @@ fn main() -> Result<()> {
         .with_title("lterm")
         .with_app_id("lterm")
         .with_decorations(!custom_frame)
-        .with_inner_size(session.window_size.unwrap_or([1000.0, 620.0]))
+        .with_inner_size(session.window_size.unwrap_or([1280.0, 760.0]))
         .with_min_inner_size([420.0, 240.0]);
 
     let options = eframe::NativeOptions {
