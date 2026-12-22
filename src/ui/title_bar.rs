@@ -1,22 +1,20 @@
-//! Custom title bar: the tab strip plus window controls.
+//! Top strip: sidebar toggle, active tab title and window controls.
 //!
-//! Used when the window is borderless (Wayland): the whole strip is a drag
-//! handle, double-click toggles maximize, and the window buttons talk to the
-//! compositor through `ViewportCommand`.
+//! When the window is borderless (Wayland) this strip doubles as the drag
+//! handle, and the window buttons talk to the compositor through
+//! `ViewportCommand`.
 
 use egui::{
-    Align2, Button, Color32, CornerRadius, FontId, PointerButton, RichText, Sense, Ui, Vec2,
-    ViewportCommand,
+    Color32, CornerRadius, PointerButton, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui,
+    Vec2, ViewportCommand,
 };
 
-use super::{
-    tab_bar::{self, TabBarAction, TabInfo},
-    theme,
-};
+use super::theme;
 
 #[derive(Debug, Default)]
 pub struct TitleBarAction {
-    pub tab: TabBarAction,
+    pub toggle_sidebar: bool,
+    pub help: bool,
     pub window: Option<WindowAction>,
 }
 
@@ -27,12 +25,7 @@ pub enum WindowAction {
     Close,
 }
 
-pub fn show(
-    ui: &mut Ui,
-    tabs: &[TabInfo<'_>],
-    active: usize,
-    custom_frame: bool,
-) -> TitleBarAction {
+pub fn show(ui: &mut Ui, title: &str, custom_frame: bool) -> TitleBarAction {
     if custom_frame {
         let drag = ui.interact(
             ui.max_rect(),
@@ -50,41 +43,37 @@ pub fn show(
     let mut action = TitleBarAction::default();
 
     ui.horizontal(|ui| {
-        // Reserve the right side for the window controls.
-        let controls_width = if custom_frame { 140.0 } else { 0.0 };
-        let strip_width = (ui.available_width() - controls_width).max(120.0);
+        if menu_button(ui)
+            .on_hover_text("Toggle sidebar (Ctrl+Shift+B)")
+            .clicked()
+        {
+            action.toggle_sidebar = true;
+        }
 
-        ui.allocate_ui(Vec2::new(strip_width, 26.0), |ui| {
-            egui::ScrollArea::horizontal()
-                .id_salt("tab-strip")
-                .max_height(26.0)
-                .show(ui, |ui| {
-                    action.tab = tab_bar::tabs(ui, tabs, active);
-                });
-        });
+        ui.add_space(6.0);
+        ui.label(RichText::new(title).color(theme::MUTED).size(12.0));
 
-        if custom_frame {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if window_button(ui, "×", true).clicked() {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if custom_frame {
+                if control_button(ui, ControlGlyph::Close, true).clicked() {
                     action.window = Some(WindowAction::Close);
                 }
-                if window_button(ui, "□", false).clicked() {
+                if control_button(ui, ControlGlyph::Maximize, false).clicked() {
                     action.window = Some(WindowAction::ToggleMaximize);
                 }
-                if window_button(ui, "–", false).clicked() {
+                if control_button(ui, ControlGlyph::Minimize, false).clicked() {
                     action.window = Some(WindowAction::Minimize);
                 }
-                let help = ui.add(
-                    Button::new(RichText::new("?").color(theme::MUTED))
-                        .frame(false)
-                        .min_size(Vec2::new(20.0, 24.0)),
-                );
-                if help.clicked() {
-                    action.tab.help = true;
-                    help.surrender_focus();
-                }
-            });
-        }
+            }
+            let help = ui.add(
+                egui::Button::new(RichText::new("?").color(theme::MUTED))
+                    .frame(false)
+                    .min_size(Vec2::new(20.0, 24.0)),
+            );
+            if help.clicked() {
+                action.help = true;
+            }
+        });
     });
 
     action
@@ -96,9 +85,42 @@ fn toggle_maximize(ui: &Ui) {
         .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
 }
 
-fn window_button(ui: &mut Ui, glyph: &str, danger: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(32.0, 24.0), Sense::click());
+/// Hamburger button painted by hand (no font dependency).
+fn menu_button(ui: &mut Ui) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(26.0, 24.0), Sense::click());
     if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(4), theme::TAB_HOVER_BG);
+    }
+    let color = if response.hovered() {
+        theme::FG
+    } else {
+        theme::DIM_FG
+    };
+    let center = rect.center();
+    for offset in [-4.0, 0.0, 4.0] {
+        ui.painter().line_segment(
+            [
+                center + Vec2::new(-5.0, offset),
+                center + Vec2::new(5.0, offset),
+            ],
+            Stroke::new(1.4, color),
+        );
+    }
+    response
+}
+
+#[derive(Clone, Copy)]
+enum ControlGlyph {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+fn control_button(ui: &mut Ui, glyph: ControlGlyph, danger: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(32.0, 24.0), Sense::click());
+    let hovered = response.hovered();
+    if hovered {
         let background = if danger {
             Color32::from_rgb(0xb8, 0x3d, 0x42)
         } else {
@@ -110,17 +132,38 @@ fn window_button(ui: &mut Ui, glyph: &str, danger: bool) -> egui::Response {
             background,
         );
     }
-    let color = if danger && response.hovered() {
+    let color = if danger && hovered {
         Color32::WHITE
     } else {
         theme::DIM_FG
     };
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        glyph,
-        FontId::proportional(13.0),
-        color,
-    );
+    let center = rect.center();
+    let stroke = Stroke::new(1.2, color);
+    match glyph {
+        ControlGlyph::Minimize => {
+            ui.painter().line_segment(
+                [center + Vec2::new(-5.0, 0.0), center + Vec2::new(5.0, 0.0)],
+                stroke,
+            );
+        }
+        ControlGlyph::Maximize => {
+            ui.painter().rect_stroke(
+                Rect::from_center_size(center, Vec2::splat(8.0)),
+                CornerRadius::ZERO,
+                stroke,
+                StrokeKind::Inside,
+            );
+        }
+        ControlGlyph::Close => {
+            ui.painter().line_segment(
+                [center + Vec2::new(-4.0, -4.0), center + Vec2::new(4.0, 4.0)],
+                stroke,
+            );
+            ui.painter().line_segment(
+                [center + Vec2::new(-4.0, 4.0), center + Vec2::new(4.0, -4.0)],
+                stroke,
+            );
+        }
+    }
     response
 }

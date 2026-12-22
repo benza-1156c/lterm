@@ -17,7 +17,7 @@ use crate::{
     session::{SessionState, TabState},
     term::{Emulator, OutputSink, PtySession, TermEvent, Waker, keys},
     ui::{
-        tab_bar, terminal_view, theme,
+        sidebar, terminal_view, theme,
         title_bar::{self, WindowAction},
     },
 };
@@ -46,6 +46,8 @@ pub struct App {
     show_help: bool,
     custom_frame: bool,
     window_title: String,
+    sidebar_open: bool,
+    tab_filter: String,
     control_rx: Option<Receiver<control::server::Incoming>>,
     owns_control_socket: bool,
 }
@@ -86,6 +88,8 @@ impl App {
             show_help: false,
             custom_frame,
             window_title: "lterm".to_owned(),
+            sidebar_open: session.sidebar_open.unwrap_or(true),
+            tab_filter: String::new(),
             control_rx,
             owns_control_socket,
         };
@@ -141,13 +145,12 @@ impl App {
             sink,
         ) {
             Ok(pty) => {
-                let title = title
-                    .or_else(|| {
-                        cwd.as_ref()
-                            .and_then(|path| path.file_name())
-                            .map(|name| name.to_string_lossy().into_owned())
-                    })
-                    .unwrap_or_else(|| "shell".to_owned());
+                let title = title.unwrap_or_else(|| {
+                    std::path::Path::new(&self.config.shell())
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "shell".to_owned())
+                });
                 self.tabs.push(Tab {
                     title,
                     pty,
@@ -229,6 +232,7 @@ impl App {
                 let shift = modifiers.shift;
                 let shortcut = match key {
                     Key::F1 => Some(Shortcut::ToggleHelp),
+                    Key::B if ctrl && shift => Some(Shortcut::ToggleSidebar),
                     Key::T if ctrl && shift => Some(Shortcut::NewTab),
                     Key::W if ctrl && shift => Some(Shortcut::CloseTab),
                     Key::C if ctrl && shift => Some(Shortcut::CopySelection),
@@ -261,6 +265,7 @@ impl App {
                 }
                 Shortcut::CloseTab => self.close_tab(self.active, ctx),
                 Shortcut::ToggleHelp => self.show_help = !self.show_help,
+                Shortcut::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
                 Shortcut::CopySelection => {
                     if let Some(tab) = self.tabs.get(self.active)
                         && let Some(selection) = tab.selection
@@ -295,30 +300,18 @@ impl App {
     }
 
     fn title_bar_ui(&mut self, ui: &mut egui::Ui) {
-        let action = {
-            let tabs: Vec<tab_bar::TabInfo<'_>> = self
-                .tabs
-                .iter()
-                .map(|tab| tab_bar::TabInfo {
-                    title: &tab.title,
-                    alive: !tab.dead,
-                })
-                .collect();
-            title_bar::show(ui, &tabs, self.active, self.custom_frame)
-        };
+        let title = self
+            .tabs
+            .get(self.active)
+            .map(|tab| tab.title.clone())
+            .unwrap_or_else(|| "lterm".to_owned());
+        let action = title_bar::show(ui, &title, self.custom_frame);
 
-        if let Some(index) = action.tab.select {
-            self.active = index;
+        if action.toggle_sidebar {
+            self.sidebar_open = !self.sidebar_open;
         }
-        if action.tab.help {
+        if action.help {
             self.show_help = true;
-        }
-        if action.tab.new {
-            let cwd = self.tabs.get(self.active).and_then(|tab| tab.pty.cwd());
-            self.open_tab(cwd, None);
-        }
-        if let Some(index) = action.tab.close {
-            self.close_tab(index, ui.ctx());
         }
         match action.window {
             Some(WindowAction::Minimize) => {
@@ -333,6 +326,59 @@ impl App {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Close);
             }
             None => {}
+        }
+    }
+
+    fn sidebar_ui(&mut self, ui: &mut egui::Ui) {
+        let action = {
+            let cwds: Vec<Option<String>> = self
+                .tabs
+                .iter()
+                .map(|tab| tab.pty.cwd().map(display_path))
+                .collect();
+            let tabs: Vec<sidebar::TabInfo<'_>> = self
+                .tabs
+                .iter()
+                .zip(&cwds)
+                .map(|(tab, cwd)| sidebar::TabInfo {
+                    title: &tab.title,
+                    cwd: cwd.as_deref(),
+                    alive: !tab.dead,
+                })
+                .collect();
+            sidebar::show(ui, &tabs, self.active, &mut self.tab_filter)
+        };
+
+        if let Some(index) = action.select {
+            self.active = index;
+        }
+        if action.new {
+            let cwd = self.tabs.get(self.active).and_then(|tab| tab.pty.cwd());
+            self.open_tab(cwd, None);
+        }
+        if let Some(index) = action.close {
+            self.close_tab(index, ui.ctx());
+        }
+        if action.open_shortcuts {
+            self.show_help = true;
+        }
+        if action.open_config {
+            self.open_path_in_editor(crate::config::Config::path(), "settings.toml");
+        }
+    }
+
+    /// Open `path` in `$EDITOR` inside a new tab (used by the sidebar links).
+    fn open_path_in_editor(&mut self, path: PathBuf, title: &str) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".to_owned());
+        let cwd = path.parent().map(PathBuf::from);
+        if let Some(index) = self.open_tab(cwd, Some(title.to_owned())) {
+            let command = format!("{editor} {}\r", shell_quote(&path.to_string_lossy()));
+            if let Some(tab) = self.tabs.get_mut(index) {
+                let _ = tab.pty.write(command.as_bytes());
+            }
         }
     }
 
@@ -357,7 +403,8 @@ impl App {
                 let cwd = params
                     .get("cwd")
                     .and_then(|value| value.as_str())
-                    .map(PathBuf::from);
+                    .map(PathBuf::from)
+                    .or_else(|| self.tabs.get(self.active).and_then(|tab| tab.pty.cwd()));
                 let title = params
                     .get("title")
                     .and_then(|value| value.as_str())
@@ -474,6 +521,7 @@ impl App {
             window_size,
             active_tab: self.active,
             tabs,
+            sidebar_open: Some(self.sidebar_open),
         };
         if let Err(err) = state.save() {
             self.notice = Some(format!("session save failed: {err}"));
@@ -510,13 +558,27 @@ impl eframe::App for App {
             self.window_title = title;
         }
 
-        egui::Panel::top("tab-bar")
+        egui::Panel::top("title-bar")
             .frame(
                 egui::Frame::NONE
                     .fill(theme::TAB_BAR_BG)
                     .inner_margin(egui::Margin::symmetric(6, 4)),
             )
             .show(ui, |ui| self.title_bar_ui(ui));
+
+        if self.sidebar_open {
+            egui::Panel::left("tabs-sidebar")
+                .resizable(true)
+                .default_size(230.0)
+                .min_size(170.0)
+                .max_size(380.0)
+                .frame(
+                    egui::Frame::NONE
+                        .fill(theme::TAB_BAR_BG)
+                        .inner_margin(egui::Margin::symmetric(8, 6)),
+                )
+                .show(ui, |ui| self.sidebar_ui(ui));
+        }
 
         if let Some(notice) = self.notice.clone() {
             egui::Panel::bottom("notice")
@@ -600,6 +662,7 @@ fn help_ui(ui: &mut egui::Ui) {
         ("Shift+PageUp / Shift+PageDown", "Scroll scrollback"),
         ("Ctrl+Shift+C", "Copy selection"),
         ("Ctrl+V", "Paste"),
+        ("Ctrl+Shift+B", "Toggle sidebar"),
         ("F1", "Toggle this help"),
     ];
     egui::Grid::new("shortcut-grid")
@@ -649,4 +712,18 @@ enum Shortcut {
     ScrollDown,
     ToggleHelp,
     CopySelection,
+    ToggleSidebar,
+}
+
+fn display_path(path: PathBuf) -> String {
+    let home = crate::platform::home_dir();
+    match path.strip_prefix(&home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
 }

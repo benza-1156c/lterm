@@ -19,6 +19,8 @@ pub struct SessionState {
     pub active_tab: usize,
     #[serde(default)]
     pub tabs: Vec<TabState>,
+    #[serde(default)]
+    pub sidebar_open: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

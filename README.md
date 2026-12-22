@@ -1,35 +1,48 @@
 # lterm
 
-A lightweight, tabbed terminal emulator written in Rust, with session restore:
-tabs, working directories and scrollback survive a reboot.
+A fast, minimal tabbed terminal written in Rust, built around a real terminal
+emulator - with session restore and an MCP bridge so AI agents can drive the
+same tabs you see.
 
-Built on:
+![lterm screenshot](docs/screenshot.png)
 
-| Layer | Crate | Role |
-|---|---|---|
-| Terminal core | [`alacritty_terminal`](https://crates.io/crates/alacritty_terminal) | VT parsing, grid, scrollback |
-| PTY | [`portable-pty`](https://crates.io/crates/portable_pty) | spawn the shell, read/write bytes |
-| UI | [`eframe`/`egui`](https://crates.io/crates/eframe) | window, tab bar, terminal rendering |
-| Persistence | `serde` + `serde_json` | `~/.local/state/lterm/session.json` |
+## Features
+
+- **Tabs with a proper sidebar** - searchable tab list, per-tab working
+  directory, close on hover or middle-click, and new tabs that inherit the
+  current directory
+- **Full ANSI/VT emulation** on top of `alacritty_terminal`: 256-color and
+  truecolor output, scrollback, bracketed paste, application cursor keys, wide
+  characters
+- **Session restore** - tabs, working directories, scrollback, active tab,
+  window size and sidebar state survive a reboot
+- **AI control (MCP)** - the bundled `lterm-mcp` server lets an AI agent open
+  tabs, run commands and read the screen while you watch (and type along in the
+  same shell)
+- **Light and native** - egui + OpenGL (glow), an ~11 MB binary, no webview,
+  ~130 MB RSS (mostly the GPU driver)
+- **Cross-platform** - Linux (Wayland/X11), macOS and Windows (ConPTY), with
+  per-OS paths, shell and process handling
 
 ## Install
 
-### Arch Linux (PKGBUILD)
+### Arch Linux
 
 ```bash
 cd packaging/arch
 makepkg -si
 ```
 
-Installs `lterm`, a desktop entry and the license through pacman.
+Installs `lterm`, `lterm-mcp`, a desktop entry and the license through pacman.
+(With a rustup toolchain, use `makepkg -si --nodeps`.)
 
-### Any platform (cargo)
+### Cargo
 
 ```bash
 cargo install --path .
 ```
 
-### Build & run from source
+### From source
 
 ```bash
 cargo run --release
@@ -37,31 +50,11 @@ cargo run --release
 cargo build --release && ./target/release/lterm
 ```
 
-Requires a recent Rust toolchain (edition 2024). Works on Linux (Wayland and
-X11), macOS and Windows (ConPTY).
+Requires a recent Rust toolchain (edition 2024). On Wayland the window is
+borderless and lterm draws its own title bar, so resizing is done through the
+compositor (e.g. `Alt`+right-drag on KWin) or the maximize button.
 
-On Wayland the window is borderless (the app draws its own title bar), so
-resizing is done through the compositor (e.g. `Alt`+right-drag on KWin) or the
-maximize button.
-
-## Features
-
-- Multiple tabs: scrollable tab strip, `+` to open, `×` on hover (or
-  middle-click) to close
-- Custom title bar on Wayland: tabs and window controls in one strip, the
-  strip is draggable, double-click toggles maximize
-- Full ANSI/VT emulation with scrollback (10 000 lines by default)
-- 256-color + truecolor output, bracketed paste, application cursor keys
-- Session restore: on restart each tab is re-opened in its last working
-  directory with its last scrollback replayed above the prompt
-- Thai text rendering via an automatic fallback font (Noto Sans Thai, TLWG...)
-- Autosave every 5 seconds and on window close
-- GPU-accelerated rendering through OpenGL (glow)
-- MCP server (`lterm-mcp`) so AI agents can drive tabs, run commands and read
-  the screen while you watch (and type in the same shell yourself)
-- Text selection with the mouse and `Ctrl+Shift+C` to copy
-
-## Keyboard shortcuts
+## Usage
 
 | Shortcut | Action |
 |---|---|
@@ -69,13 +62,15 @@ maximize button.
 | `Ctrl+Shift+W` | Close tab |
 | `Ctrl+Tab` / `Ctrl+PageDown` | Next tab |
 | `Ctrl+Shift+Tab` / `Ctrl+PageUp` | Previous tab |
+| `Ctrl+Shift+B` | Toggle sidebar |
 | `Shift+PageUp` / `Shift+PageDown` | Scroll scrollback |
 | Mouse wheel | Scroll scrollback |
+| Drag with the mouse | Select text |
 | `Ctrl+Shift+C` | Copy selection |
 | `Ctrl+V` | Paste |
 | `F1` | Shortcut help |
 
-All other keys are forwarded to the shell.
+Everything else is forwarded to the shell, so `Ctrl+C` still sends SIGINT.
 
 ## Configuration
 
@@ -101,10 +96,13 @@ padding = 6.0
 scrollback_restore_lines = 200
 ```
 
+The sidebar's `settings.toml` entry opens this file in `$EDITOR` inside a new
+tab.
+
 ## AI control (MCP)
 
-lterm ships an MCP bridge, `lterm-mcp`, so an AI client can drive the same
-tabs you see on screen. The GUI listens on a local Unix socket
+lterm ships an MCP bridge, `lterm-mcp`, so an AI client can drive the same tabs
+you see on screen. The GUI listens on a local Unix socket
 (`$XDG_RUNTIME_DIR/lterm/control.sock`, mode 0600, same user only); the bridge
 speaks MCP over stdio and forwards tool calls to it.
 
@@ -134,8 +132,10 @@ type into the same shell yourself. (Unix only for now.)
   macOS: `~/Library/Application Support`; Windows: `%LOCALAPPDATA%`).
 - Shell processes cannot survive a reboot, so a restored tab is a **fresh
   shell** started in the saved `cwd`, with the saved scrollback replayed above
-  the prompt (colors of restored lines are lost; live lines keep their colors).
-- Window size and the active tab are restored too.
+  the prompt. Soft-wrapped lines are rejoined before saving so they re-wrap
+  cleanly at a different window width; restored lines are plain text (live
+  lines keep their colors).
+- Saved every 5 seconds (also while idle) and on window close.
 
 ## Architecture
 
@@ -159,13 +159,26 @@ src/
 │   └── keys.rs        # egui events -> ANSI input bytes
 └── ui/                # egui rendering
     ├── theme.rs       # colors, fonts (incl. Thai fallback), cell metrics
-    ├── tab_bar.rs     # tab bar widget
-    └── terminal_view.rs # grid painting, cursor, scroll
+    ├── sidebar.rs     # tab list, search, settings shortcuts
+    ├── title_bar.rs   # window controls + drag area (borderless Wayland)
+    └── terminal_view.rs # grid painting, cursor, selection, scroll
 ```
 
 The `term` layer is UI-agnostic: it exposes plain data (`Snapshot`, `Rgb`,
-`TermEvent`) so the rendering backend could be swapped (e.g. to raw
-`winit` + `wgpu`) without touching the terminal logic.
+`TermEvent`) so the rendering backend could be swapped without touching the
+terminal logic. Control requests from the MCP bridge are executed on the UI
+thread, so AI actions and your own typing share the same state safely.
+
+## Development
+
+```bash
+cargo fmt
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+CI (`.github/workflows/ci.yml`) runs those on Ubuntu, macOS and Windows on
+every push/PR, and builds the Arch package in an `archlinux` container.
 
 ## Releasing
 
@@ -180,19 +193,6 @@ Pushing the tag runs `.github/workflows/release.yml`, which builds the Linux,
 macOS and Windows binaries plus the Arch package and attaches them to a
 GitHub Release with generated notes.
 
-## CI
+## License
 
-`.github/workflows/ci.yml` runs on every push/PR:
-
-- format (`cargo fmt --check`, Linux only), clippy (`-D warnings`), tests and a
-  release build on **Ubuntu, macOS and Windows**
-- builds the Arch package with `makepkg` inside an `archlinux` container
-
-## Tests
-
-```bash
-cargo test
-```
-
-Covers key encoding (Ctrl+C, arrows, alt-prefix, bracketed paste) and the
-emulator (scrollback dump/replay).
+MIT - see [LICENSE](LICENSE).

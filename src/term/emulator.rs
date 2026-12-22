@@ -275,6 +275,9 @@ impl Emulator {
         let screen = self.size.screen_lines as i32;
 
         let mut lines: Vec<String> = Vec::new();
+        // Rows that were soft-wrapped are rejoined into one logical line so the
+        // text can be re-wrapped at a different width when it is restored.
+        let mut pending = String::new();
         for line in -(history as i32)..screen {
             let row = &grid[Line(line)];
             let mut text = String::new();
@@ -286,10 +289,16 @@ impl Emulator {
                 let ch = if cell.c.is_control() { ' ' } else { cell.c };
                 text.push(ch);
             }
-            let text = text.trim_end();
-            if !text.is_empty() {
-                lines.push(text.to_string());
+            let wrapped = row[Column(self.size.columns - 1)]
+                .flags
+                .contains(Flags::WRAPLINE);
+            pending.push_str(text.trim_end());
+            if !wrapped && !pending.is_empty() {
+                lines.push(std::mem::take(&mut pending));
             }
+        }
+        if !pending.is_empty() {
+            lines.push(pending);
         }
 
         if lines.len() > max_lines {

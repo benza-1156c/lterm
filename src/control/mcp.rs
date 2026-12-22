@@ -7,8 +7,6 @@ use std::io::{self, BufRead, Write};
 
 use serde_json::{Value, json};
 
-use super::{ControlRequest, ControlResponse};
-
 /// Protocol versions this server understands, newest first.
 const SUPPORTED_VERSIONS: [&str; 2] = ["2025-06-18", "2024-11-05"];
 
@@ -132,6 +130,8 @@ fn result(id: Option<Value>, result: Value) -> Value {
 #[cfg(unix)]
 fn call_lterm(method: &str, params: Value) -> Result<Value, String> {
     use std::os::unix::net::UnixStream;
+
+    use super::{ControlRequest, ControlResponse};
 
     let path = super::socket_path();
     let mut stream = UnixStream::connect(&path).map_err(|_| {
