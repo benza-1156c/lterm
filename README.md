@@ -40,15 +40,23 @@ cargo build --release && ./target/release/lterm
 Requires a recent Rust toolchain (edition 2024). Works on Linux (Wayland and
 X11), macOS and Windows (ConPTY).
 
+On Wayland the window is borderless (the app draws its own title bar), so
+resizing is done through the compositor (e.g. `Alt`+right-drag on KWin) or the
+maximize button.
+
 ## Features
 
-- Multiple tabs (`+`, `✕` in the tab bar)
+- Multiple tabs: scrollable tab strip, `+` to open, `×` on hover (or
+  middle-click) to close
+- Custom title bar on Wayland: tabs and window controls in one strip, the
+  strip is draggable, double-click toggles maximize
 - Full ANSI/VT emulation with scrollback (10 000 lines by default)
 - 256-color + truecolor output, bracketed paste, application cursor keys
 - Session restore: on restart each tab is re-opened in its last working
   directory with its last scrollback replayed above the prompt
 - Thai text rendering via an automatic fallback font (Noto Sans Thai, TLWG...)
 - Autosave every 5 seconds and on window close
+- GPU-accelerated rendering through OpenGL (glow)
 - Text selection with the mouse and `Ctrl+Shift+C` to copy
 
 ## Keyboard shortcuts
