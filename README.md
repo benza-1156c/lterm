@@ -131,6 +131,19 @@ The `term` layer is UI-agnostic: it exposes plain data (`Snapshot`, `Rgb`,
 `TermEvent`) so the rendering backend could be swapped (e.g. to raw
 `winit` + `wgpu`) without touching the terminal logic.
 
+## Releasing
+
+Versions are cut with the helper script:
+
+```bash
+./scripts/release.sh 0.2.0   # bumps Cargo.toml + PKGBUILD, commits, tags v0.2.0
+git push && git push --tags
+```
+
+Pushing the tag runs `.github/workflows/release.yml`, which builds the Linux,
+macOS and Windows binaries plus the Arch package and attaches them to a
+GitHub Release with generated notes.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on every push/PR:
