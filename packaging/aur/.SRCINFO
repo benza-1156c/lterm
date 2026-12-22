@@ -1,0 +1,20 @@
+pkgbase = lterm
+	pkgdesc = Lightweight tabbed terminal with session restore and MCP support
+	pkgver = 0.2.0
+	pkgrel = 1
+	url = https://github.com/benza-1156c/lterm
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	makedepends = cargo
+	makedepends = rust
+	depends = gcc-libs
+	depends = fontconfig
+	depends = libglvnd
+	depends = libxkbcommon
+	depends = wayland
+	depends = libx11
+	source = lterm-0.2.0.tar.gz::https://github.com/benza-1156c/lterm/archive/v0.2.0.tar.gz
+	sha256sums = SKIP
+
+pkgname = lterm
