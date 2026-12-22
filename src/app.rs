@@ -1,0 +1,471 @@
+//! Application state: tabs, event pumping, shortcuts, autosave.
+
+use std::{
+    path::PathBuf,
+    sync::{Arc, mpsc::Receiver},
+    time::{Duration, Instant},
+};
+
+use eframe::{
+    CreationContext,
+    egui::{self, Context, Key, RichText, ViewportCommand},
+};
+
+use crate::{
+    config::Config,
+    session::{SessionState, TabState},
+    term::{Emulator, OutputSink, PtySession, TermEvent, Waker, keys},
+    ui::{tab_bar, terminal_view, theme},
+};
+
+const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(5);
+const DEFAULT_GRID: (usize, usize) = (100, 30);
+
+struct Tab {
+    title: String,
+    pty: PtySession,
+    emulator: Emulator,
+    output_rx: Receiver<Vec<u8>>,
+    term_rx: Receiver<TermEvent>,
+    selection: Option<terminal_view::Selection>,
+    dead: bool,
+}
+
+pub struct App {
+    config: Config,
+    waker: Waker,
+    tabs: Vec<Tab>,
+    active: usize,
+    grid_size: (usize, usize),
+    last_save: Instant,
+    notice: Option<String>,
+    show_help: bool,
+}
+
+impl App {
+    pub fn new(cc: &CreationContext<'_>, config: Config, session: SessionState) -> Self {
+        theme::install_fonts(&cc.egui_ctx, &config);
+        theme::apply_visuals(&cc.egui_ctx);
+
+        let ctx = cc.egui_ctx.clone();
+        let waker: Waker = Arc::new(move || ctx.request_repaint());
+
+        let mut app = Self {
+            config,
+            waker,
+            tabs: Vec::new(),
+            active: 0,
+            grid_size: DEFAULT_GRID,
+            last_save: Instant::now(),
+            notice: None,
+            show_help: false,
+        };
+
+        for tab in session.tabs {
+            app.restore_tab(tab);
+        }
+        if app.tabs.is_empty() {
+            app.open_tab(None, None);
+        } else {
+            app.active = session.active_tab.min(app.tabs.len() - 1);
+        }
+        app
+    }
+
+    fn restore_tab(&mut self, tab: TabState) {
+        let title = (!tab.title.is_empty()).then_some(tab.title);
+        self.open_tab_inner(tab.cwd, title, &tab.scrollback);
+    }
+
+    fn open_tab(&mut self, cwd: Option<PathBuf>, title: Option<String>) {
+        self.open_tab_inner(cwd, title, &[]);
+    }
+
+    /// Create a tab: emulator first (so saved scrollback is replayed before
+    /// the shell prompt), then the PTY.
+    fn open_tab_inner(
+        &mut self,
+        cwd: Option<PathBuf>,
+        title: Option<String>,
+        scrollback: &[String],
+    ) {
+        let (cols, rows) = self.grid_size;
+        let (term_tx, term_rx) = std::sync::mpsc::channel();
+        let mut emulator = Emulator::new(cols, rows, self.config.scrollback, term_tx);
+
+        if !scrollback.is_empty() {
+            let mut text = String::new();
+            for line in scrollback {
+                let clean: String = line.chars().filter(|c| !c.is_control()).collect();
+                text.push_str(&clean);
+                text.push_str("\r\n");
+            }
+            emulator.feed(text.as_bytes());
+        }
+
+        let (sink, output_rx) = OutputSink::new(Arc::clone(&self.waker));
+        match PtySession::spawn(
+            &self.config.shell(),
+            cwd.as_deref(),
+            cols as u16,
+            rows as u16,
+            sink,
+        ) {
+            Ok(pty) => {
+                let title = title
+                    .or_else(|| {
+                        cwd.as_ref()
+                            .and_then(|path| path.file_name())
+                            .map(|name| name.to_string_lossy().into_owned())
+                    })
+                    .unwrap_or_else(|| "shell".to_owned());
+                self.tabs.push(Tab {
+                    title,
+                    pty,
+                    emulator,
+                    output_rx,
+                    term_rx,
+                    selection: None,
+                    dead: false,
+                });
+                self.active = self.tabs.len() - 1;
+            }
+            Err(err) => self.notice = Some(format!("cannot start shell: {err}")),
+        }
+    }
+
+    fn close_tab(&mut self, index: usize, ctx: &Context) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        let mut tab = self.tabs.remove(index);
+        tab.pty.kill();
+
+        if self.tabs.is_empty() {
+            self.active = 0;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        if index < self.active {
+            self.active -= 1;
+        } else if self.active >= self.tabs.len() {
+            self.active = self.tabs.len() - 1;
+        }
+    }
+
+    /// Drain PTY output and emulator events for every tab.
+    fn pump_tabs(&mut self) {
+        for tab in &mut self.tabs {
+            while let Ok(bytes) = tab.output_rx.try_recv() {
+                tab.emulator.feed(&bytes);
+            }
+            while let Ok(event) = tab.term_rx.try_recv() {
+                match event {
+                    TermEvent::Title(title) => {
+                        if !title.is_empty() {
+                            tab.title = title;
+                        }
+                    }
+                    TermEvent::PtyWrite(text) => {
+                        let _ = tab.pty.write(text.as_bytes());
+                    }
+                    TermEvent::Exit => tab.dead = true,
+                    TermEvent::Wakeup => {}
+                }
+            }
+            if tab.pty.exited() {
+                tab.dead = true;
+            }
+        }
+    }
+
+    fn take_shortcuts(&mut self, ctx: &Context) -> Vec<Shortcut> {
+        ctx.input_mut(|input| {
+            let mut shortcuts = Vec::new();
+            input.events.retain(|event| {
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                let ctrl = modifiers.ctrl;
+                let shift = modifiers.shift;
+                let shortcut = match key {
+                    Key::F1 => Some(Shortcut::ToggleHelp),
+                    Key::T if ctrl && shift => Some(Shortcut::NewTab),
+                    Key::W if ctrl && shift => Some(Shortcut::CloseTab),
+                    Key::C if ctrl && shift => Some(Shortcut::CopySelection),
+                    Key::Tab if ctrl && shift => Some(Shortcut::PrevTab),
+                    Key::Tab if ctrl => Some(Shortcut::NextTab),
+                    Key::PageUp if ctrl => Some(Shortcut::PrevTab),
+                    Key::PageDown if ctrl => Some(Shortcut::NextTab),
+                    Key::PageUp if shift => Some(Shortcut::ScrollUp),
+                    Key::PageDown if shift => Some(Shortcut::ScrollDown),
+                    _ => None,
+                };
+                match shortcut {
+                    Some(shortcut) => {
+                        shortcuts.push(shortcut);
+                        false
+                    }
+                    None => true,
+                }
+            });
+            shortcuts
+        })
+    }
+
+    fn apply_shortcuts(&mut self, ctx: &Context, shortcuts: Vec<Shortcut>) {
+        for shortcut in shortcuts {
+            match shortcut {
+                Shortcut::NewTab => {
+                    let cwd = self.tabs.get(self.active).and_then(|tab| tab.pty.cwd());
+                    self.open_tab(cwd, None);
+                }
+                Shortcut::CloseTab => self.close_tab(self.active, ctx),
+                Shortcut::ToggleHelp => self.show_help = !self.show_help,
+                Shortcut::CopySelection => {
+                    if let Some(tab) = self.tabs.get(self.active)
+                        && let Some(selection) = tab.selection
+                        && let text =
+                            terminal_view::selected_text(&tab.emulator.snapshot(), &selection)
+                        && !text.is_empty()
+                    {
+                        ctx.copy_text(text);
+                    }
+                }
+                Shortcut::NextTab if !self.tabs.is_empty() => {
+                    self.active = (self.active + 1) % self.tabs.len();
+                }
+                Shortcut::PrevTab if !self.tabs.is_empty() => {
+                    self.active = (self.active + self.tabs.len() - 1) % self.tabs.len();
+                }
+                Shortcut::ScrollUp => {
+                    if let Some(tab) = self.tabs.get_mut(self.active) {
+                        let page = tab.emulator.rows() as i32;
+                        tab.emulator.scroll_display(page);
+                    }
+                }
+                Shortcut::ScrollDown => {
+                    if let Some(tab) = self.tabs.get_mut(self.active) {
+                        let page = tab.emulator.rows() as i32;
+                        tab.emulator.scroll_display(-page);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn tab_bar_ui(&mut self, ui: &mut egui::Ui) {
+        let action = {
+            let tabs: Vec<tab_bar::TabInfo<'_>> = self
+                .tabs
+                .iter()
+                .map(|tab| tab_bar::TabInfo {
+                    title: &tab.title,
+                    alive: !tab.dead,
+                })
+                .collect();
+            tab_bar::show(ui, &tabs, self.active)
+        };
+
+        if let Some(index) = action.select {
+            self.active = index;
+        }
+        if action.help {
+            self.show_help = true;
+        }
+        if action.new {
+            let cwd = self.tabs.get(self.active).and_then(|tab| tab.pty.cwd());
+            self.open_tab(cwd, None);
+        }
+        if let Some(index) = action.close {
+            self.close_tab(index, ui.ctx());
+        }
+    }
+
+    fn save_session(&mut self, ctx: &Context) {
+        let tabs: Vec<TabState> = self
+            .tabs
+            .iter()
+            .map(|tab| TabState {
+                title: tab.title.clone(),
+                cwd: tab.pty.cwd(),
+                scrollback: tab
+                    .emulator
+                    .dump_scrollback(self.config.scrollback_restore_lines),
+            })
+            .collect();
+
+        let window_size = ctx
+            .input(|i| {
+                i.viewport()
+                    .inner_rect
+                    .map(|rect| [rect.width(), rect.height()])
+            })
+            .or_else(|| {
+                let rect = ctx.content_rect();
+                Some([rect.width(), rect.height()])
+            });
+
+        let state = SessionState {
+            window_size,
+            active_tab: self.active,
+            tabs,
+        };
+        if let Err(err) = state.save() {
+            self.notice = Some(format!("session save failed: {err}"));
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
+
+        self.pump_tabs();
+        let shortcuts = self.take_shortcuts(ctx);
+        self.apply_shortcuts(ctx, shortcuts);
+
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.save_session(ctx);
+        }
+
+        egui::Panel::top("tab-bar")
+            .frame(
+                egui::Frame::NONE
+                    .fill(theme::TAB_BAR_BG)
+                    .inner_margin(egui::Margin::symmetric(6, 4)),
+            )
+            .show(ui, |ui| self.tab_bar_ui(ui));
+
+        if let Some(notice) = self.notice.clone() {
+            egui::Panel::bottom("notice")
+                .frame(egui::Frame::NONE.fill(theme::TAB_BAR_BG).inner_margin(6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&notice).color(theme::ERROR).small());
+                        if ui.small_button("dismiss").clicked() {
+                            self.notice = None;
+                        }
+                    });
+                });
+        }
+
+        if self.show_help {
+            let mut open = self.show_help;
+            egui::Window::new("Keyboard shortcuts")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, help_ui);
+            self.show_help = open;
+        }
+
+        let font_size = self.config.font_size;
+        let padding = self.config.padding;
+
+        let mut pending_size: Option<(usize, usize)> = None;
+        let mut pending_scroll = 0;
+        let mut pending_input: Vec<u8> = Vec::new();
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(theme::BG))
+            .show(ui, |ui| {
+                let Some(tab) = self.tabs.get_mut(self.active) else {
+                    ui.centered_and_justified(|ui| {
+                        ui.label("No open tabs - press + to start one");
+                    });
+                    return;
+                };
+                let snapshot = tab.emulator.snapshot();
+                let output =
+                    terminal_view::show(ui, &snapshot, font_size, padding, &mut tab.selection);
+                pending_size = output.size;
+                pending_scroll = output.scroll;
+
+                let events = ctx.input(|i| i.events.clone());
+                pending_input = keys::encode_events(&events, tab.emulator.mode());
+            });
+
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            if let Some((cols, rows)) = pending_size {
+                self.grid_size = (cols, rows);
+                tab.emulator.resize(cols, rows);
+                tab.pty.resize(cols as u16, rows as u16);
+            }
+            if pending_scroll != 0 {
+                tab.emulator.scroll_display(pending_scroll);
+            }
+            if !pending_input.is_empty() && tab.pty.write(&pending_input).is_ok() {
+                tab.emulator.scroll_to_bottom();
+            }
+        }
+
+        if self.last_save.elapsed() >= AUTOSAVE_INTERVAL {
+            self.save_session(ctx);
+            self.last_save = Instant::now();
+        }
+        // Wake up regularly so autosave also happens while the terminal is idle.
+        ctx.request_repaint_after(AUTOSAVE_INTERVAL);
+    }
+}
+
+fn help_ui(ui: &mut egui::Ui) {
+    let rows = [
+        ("Ctrl+Shift+T", "New tab"),
+        ("Ctrl+Shift+W", "Close tab"),
+        ("Ctrl+Tab / Ctrl+PageDown", "Next tab"),
+        ("Ctrl+Shift+Tab / Ctrl+PageUp", "Previous tab"),
+        ("Shift+PageUp / Shift+PageDown", "Scroll scrollback"),
+        ("Ctrl+Shift+C", "Copy selection"),
+        ("Ctrl+V", "Paste"),
+        ("F1", "Toggle this help"),
+    ];
+    egui::Grid::new("shortcut-grid")
+        .num_columns(2)
+        .spacing([24.0, 4.0])
+        .show(ui, |ui| {
+            for (keys, action) in rows {
+                ui.label(RichText::new(keys).monospace().color(theme::ACCENT));
+                ui.label(action);
+                ui.end_row();
+            }
+        });
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new(format!(
+            "Config: {}",
+            crate::config::Config::path().display()
+        ))
+        .small()
+        .color(theme::MUTED),
+    );
+    ui.label(
+        RichText::new(format!(
+            "Session: {}",
+            crate::session::SessionState::path().display()
+        ))
+        .small()
+        .color(theme::MUTED),
+    );
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Shortcut {
+    NewTab,
+    CloseTab,
+    NextTab,
+    PrevTab,
+    ScrollUp,
+    ScrollDown,
+    ToggleHelp,
+    CopySelection,
+}

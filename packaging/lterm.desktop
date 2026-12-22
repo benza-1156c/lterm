@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=lterm
+GenericName=Terminal
+Comment=Lightweight tabbed terminal with session restore
+Exec=lterm
+Icon=utilities-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=shell;terminal;tabs;
+StartupNotify=true
