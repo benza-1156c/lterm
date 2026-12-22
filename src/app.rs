@@ -15,7 +15,10 @@ use crate::{
     config::Config,
     session::{SessionState, TabState},
     term::{Emulator, OutputSink, PtySession, TermEvent, Waker, keys},
-    ui::{tab_bar, terminal_view, theme},
+    ui::{
+        tab_bar, terminal_view, theme,
+        title_bar::{self, WindowAction},
+    },
 };
 
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(5);
@@ -40,10 +43,17 @@ pub struct App {
     last_save: Instant,
     notice: Option<String>,
     show_help: bool,
+    custom_frame: bool,
+    window_title: String,
 }
 
 impl App {
-    pub fn new(cc: &CreationContext<'_>, config: Config, session: SessionState) -> Self {
+    pub fn new(
+        cc: &CreationContext<'_>,
+        config: Config,
+        session: SessionState,
+        custom_frame: bool,
+    ) -> Self {
         theme::install_fonts(&cc.egui_ctx, &config);
         theme::apply_visuals(&cc.egui_ctx);
 
@@ -59,6 +69,8 @@ impl App {
             last_save: Instant::now(),
             notice: None,
             show_help: false,
+            custom_frame,
+            window_title: "lterm".to_owned(),
         };
 
         for tab in session.tabs {
@@ -261,7 +273,7 @@ impl App {
         }
     }
 
-    fn tab_bar_ui(&mut self, ui: &mut egui::Ui) {
+    fn title_bar_ui(&mut self, ui: &mut egui::Ui) {
         let action = {
             let tabs: Vec<tab_bar::TabInfo<'_>> = self
                 .tabs
@@ -271,21 +283,35 @@ impl App {
                     alive: !tab.dead,
                 })
                 .collect();
-            tab_bar::show(ui, &tabs, self.active)
+            title_bar::show(ui, &tabs, self.active, self.custom_frame)
         };
 
-        if let Some(index) = action.select {
+        if let Some(index) = action.tab.select {
             self.active = index;
         }
-        if action.help {
+        if action.tab.help {
             self.show_help = true;
         }
-        if action.new {
+        if action.tab.new {
             let cwd = self.tabs.get(self.active).and_then(|tab| tab.pty.cwd());
             self.open_tab(cwd, None);
         }
-        if let Some(index) = action.close {
+        if let Some(index) = action.tab.close {
             self.close_tab(index, ui.ctx());
+        }
+        match action.window {
+            Some(WindowAction::Minimize) => {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
+            Some(WindowAction::ToggleMaximize) => {
+                let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+                ui.ctx()
+                    .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+            }
+            Some(WindowAction::Close) => {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            }
+            None => {}
         }
     }
 
@@ -337,13 +363,22 @@ impl eframe::App for App {
             self.save_session(ctx);
         }
 
+        let title = match self.tabs.get(self.active) {
+            Some(tab) => format!("{} - lterm", tab.title),
+            None => "lterm".to_owned(),
+        };
+        if title != self.window_title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.window_title = title;
+        }
+
         egui::Panel::top("tab-bar")
             .frame(
                 egui::Frame::NONE
                     .fill(theme::TAB_BAR_BG)
                     .inner_margin(egui::Margin::symmetric(6, 4)),
             )
-            .show(ui, |ui| self.tab_bar_ui(ui));
+            .show(ui, |ui| self.title_bar_ui(ui));
 
         if let Some(notice) = self.notice.clone() {
             egui::Panel::bottom("notice")
