@@ -484,6 +484,74 @@ impl App {
         }
     }
 
+    /// Borderless windows have no resize handles, so provide our own edge
+    /// and corner hit zones that ask the compositor to start a resize.
+    fn edge_resize(&self, ui: &mut egui::Ui) {
+        if !self.custom_frame {
+            return;
+        }
+        let ctx = ui.ctx();
+        let Some(pos) = ctx.pointer_latest_pos() else {
+            return;
+        };
+        let rect = ctx.content_rect();
+        const EDGE: f32 = 6.0;
+
+        let west = pos.x <= rect.left() + EDGE;
+        let east = pos.x >= rect.right() - EDGE;
+        let north = pos.y <= rect.top() + EDGE;
+        let south = pos.y >= rect.bottom() - EDGE;
+
+        use egui::{CursorIcon, ResizeDirection as D};
+        let (direction, cursor) = match (west, east, north, south) {
+            (true, _, true, _) => (D::NorthWest, CursorIcon::ResizeNwSe),
+            (_, true, true, _) => (D::NorthEast, CursorIcon::ResizeNeSw),
+            (true, _, _, true) => (D::SouthWest, CursorIcon::ResizeNeSw),
+            (_, true, _, true) => (D::SouthEast, CursorIcon::ResizeNwSe),
+            (true, _, _, _) => (D::West, CursorIcon::ResizeHorizontal),
+            (_, true, _, _) => (D::East, CursorIcon::ResizeHorizontal),
+            (_, _, true, _) => (D::North, CursorIcon::ResizeVertical),
+            (_, _, _, true) => (D::South, CursorIcon::ResizeVertical),
+            _ => return,
+        };
+
+        ctx.set_cursor_icon(cursor);
+
+        let corner = egui::Vec2::splat(EDGE);
+        let strip = match direction {
+            D::West => egui::Rect::from_min_size(rect.left_top(), egui::vec2(EDGE, rect.height())),
+            D::East => egui::Rect::from_min_max(
+                egui::pos2(rect.right() - EDGE, rect.top()),
+                rect.right_bottom(),
+            ),
+            D::North => egui::Rect::from_min_size(rect.left_top(), egui::vec2(rect.width(), EDGE)),
+            D::South => egui::Rect::from_min_max(
+                egui::pos2(rect.left(), rect.bottom() - EDGE),
+                rect.right_bottom(),
+            ),
+            D::NorthWest => egui::Rect::from_min_size(rect.left_top(), corner),
+            D::NorthEast => {
+                egui::Rect::from_min_size(egui::pos2(rect.right() - EDGE, rect.top()), corner)
+            }
+            D::SouthWest => {
+                egui::Rect::from_min_size(egui::pos2(rect.left(), rect.bottom() - EDGE), corner)
+            }
+            D::SouthEast => egui::Rect::from_min_size(
+                egui::pos2(rect.right() - EDGE, rect.bottom() - EDGE),
+                corner,
+            ),
+        };
+
+        let response = ui.interact(
+            strip,
+            ui.scope_id().with("lterm-resize-edge"),
+            egui::Sense::click_and_drag(),
+        );
+        if response.drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+        }
+    }
+
     /// Resolve an optional tab index: `None` means the active tab.
     fn tab_index(&self, value: Option<&serde_json::Value>) -> Option<usize> {
         match value {
@@ -650,6 +718,9 @@ impl eframe::App for App {
             self.save_session(ctx);
             self.last_save = Instant::now();
         }
+        // Registered last so the resize grips win over the title bar drag area.
+        self.edge_resize(ui);
+
         // Wake up regularly so autosave also happens while the terminal is idle.
         ctx.request_repaint_after(AUTOSAVE_INTERVAL);
     }
