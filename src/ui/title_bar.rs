@@ -36,7 +36,7 @@ pub fn show(
     if custom_frame {
         let drag = ui.interact(
             ui.max_rect(),
-            ui.id().with("titlebar-drag"),
+            ui.scope_id().with("titlebar-drag"),
             Sense::click_and_drag(),
         );
         if drag.drag_started_by(PointerButton::Primary) {
@@ -58,7 +58,6 @@ pub fn show(
             egui::ScrollArea::horizontal()
                 .id_salt("tab-strip")
                 .max_height(26.0)
-                .drag_to_scroll(false)
                 .show(ui, |ui| {
                     action.tab = tab_bar::tabs(ui, tabs, active);
                 });
