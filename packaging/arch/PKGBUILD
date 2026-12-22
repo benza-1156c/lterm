@@ -34,4 +34,8 @@ package() {
   install -Dm644 "$startdir/../../README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 "$startdir/../../LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$startdir/../lterm.desktop" "$pkgdir/usr/share/applications/lterm.desktop"
+  for size in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "$startdir/../icons/hicolor/${size}x${size}/apps/lterm.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/lterm.png"
+  done
 }
