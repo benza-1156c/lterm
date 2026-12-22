@@ -1,0 +1,33 @@
+# Maintainer: Benza <masteraniwant@gmail.com>
+#
+# AUR PKGBUILD. Publish this file to the AUR package `lterm`
+# (https://aur.archlinux.org/lterm), then `yay -S lterm` works.
+pkgname=lterm
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Lightweight tabbed terminal with session restore and MCP support"
+arch=('x86_64' 'aarch64')
+url="https://github.com/benza/lterm"
+license=('MIT')
+depends=('gcc-libs' 'fontconfig' 'libglvnd' 'libxkbcommon' 'wayland' 'libx11')
+makedepends=('cargo' 'rust')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$pkgname-$pkgver"
+  cargo build --release --locked
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 target/release/lterm "$pkgdir/usr/bin/lterm"
+  install -Dm755 target/release/lterm-mcp "$pkgdir/usr/bin/lterm-mcp"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 packaging/lterm.desktop "$pkgdir/usr/share/applications/lterm.desktop"
+  for size in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "packaging/icons/hicolor/${size}x${size}/apps/lterm.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/lterm.png"
+  done
+}

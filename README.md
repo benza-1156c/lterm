@@ -193,6 +193,17 @@ Pushing the tag runs `.github/workflows/release.yml`, which builds the Linux,
 macOS and Windows binaries plus the Arch package and attaches them to a
 GitHub Release with generated notes.
 
+The same workflow updates the AUR package when these repository secrets are
+set: `AUR_USERNAME`, `AUR_EMAIL` and `AUR_SSH_PRIVATE_KEY` (an SSH key
+registered on aur.archlinux.org). First-time AUR setup:
+
+```bash
+git clone ssh://aur@aur.archlinux.org/lterm.git
+cp packaging/aur/PKGBUILD lterm/
+cd lterm && makepkg --printsrcinfo > .SRCINFO
+git add PKGBUILD .SRCINFO && git commit -m "Initial upload" && git push
+```
+
 ## License
 
 MIT - see [LICENSE](LICENSE).

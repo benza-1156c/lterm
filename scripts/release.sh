@@ -28,12 +28,12 @@ fi
 
 # Cargo.toml package version (the first `version =` line).
 sed -i "0,/^version = \".*\"/s//version = \"$version\"/" Cargo.toml
-sed -i "s/^pkgver=.*/pkgver=$version/" packaging/arch/PKGBUILD
+sed -i "s/^pkgver=.*/pkgver=$version/" packaging/arch/PKGBUILD packaging/aur/PKGBUILD
 
 # Refresh Cargo.lock without building.
 cargo check -q
 
-git add Cargo.toml Cargo.lock packaging/arch/PKGBUILD
+git add Cargo.toml Cargo.lock packaging/arch/PKGBUILD packaging/aur/PKGBUILD
 git commit -q -m "Release v$version"
 git tag -a "v$version" -m "v$version"
 
