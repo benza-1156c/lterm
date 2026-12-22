@@ -18,11 +18,11 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            asset: lterm-linux-x86_64
+            suffix: linux-x86_64
           - os: macos-latest
-            asset: lterm-macos-aarch64
+            suffix: macos-aarch64
           - os: windows-latest
-            asset: lterm-windows-x86_64.exe
+            suffix: windows-x86_64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -34,15 +34,19 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
-      - name: Collect binary
+      - name: Collect binaries
         shell: bash
         run: |
           mkdir -p dist
-          cp "target/release/lterm${{ matrix.os == 'windows-latest' && '.exe' || '' }}" "dist/${{ matrix.asset }}"
+          ext=""
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then ext=".exe"; fi
+          for bin in lterm lterm-mcp; do
+            cp "target/release/${bin}${ext}" "dist/${bin}-${{ matrix.suffix }}${ext}"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.asset }}
+          name: binaries-${{ matrix.suffix }}
           path: dist/*
           if-no-files-found: error
 

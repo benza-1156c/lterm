@@ -57,6 +57,8 @@ maximize button.
 - Thai text rendering via an automatic fallback font (Noto Sans Thai, TLWG...)
 - Autosave every 5 seconds and on window close
 - GPU-accelerated rendering through OpenGL (glow)
+- MCP server (`lterm-mcp`) so AI agents can drive tabs, run commands and read
+  the screen while you watch (and type in the same shell yourself)
 - Text selection with the mouse and `Ctrl+Shift+C` to copy
 
 ## Keyboard shortcuts
@@ -99,6 +101,33 @@ padding = 6.0
 scrollback_restore_lines = 200
 ```
 
+## AI control (MCP)
+
+lterm ships an MCP bridge, `lterm-mcp`, so an AI client can drive the same
+tabs you see on screen. The GUI listens on a local Unix socket
+(`$XDG_RUNTIME_DIR/lterm/control.sock`, mode 0600, same user only); the bridge
+speaks MCP over stdio and forwards tool calls to it.
+
+Tools: `list_tabs`, `new_tab`, `close_tab`, `focus_tab`, `send_text`,
+`run_command`, `read_screen`, `read_scrollback`.
+
+Configure your client (keep lterm running):
+
+opencode (`opencode.json`):
+
+```json
+{ "mcp": { "lterm": { "type": "local", "command": ["lterm-mcp"] } } }
+```
+
+Claude Desktop / other MCP clients:
+
+```json
+{ "mcpServers": { "lterm": { "command": "lterm-mcp" } } }
+```
+
+Everything the AI does happens in the visible terminal: you can watch it and
+type into the same shell yourself. (Unix only for now.)
+
 ## Session persistence
 
 - Stored at `~/.local/state/lterm/session.json` (respects `XDG_STATE_HOME`;
@@ -112,11 +141,18 @@ scrollback_restore_lines = 200
 
 ```
 src/
-├── main.rs            # entry point: config + session -> eframe
+├── main.rs            # GUI entry point: config + session -> eframe
+├── lib.rs             # library root shared by both binaries
+├── bin/lterm-mcp.rs   # MCP bridge binary (stdio -> control socket)
 ├── app.rs             # App state: tabs, shortcuts, autosave, orchestration
 ├── config.rs          # ~/.config/lterm/config.toml
 ├── platform.rs        # per-OS paths, default shell, process cwd
 ├── session.rs         # ~/.local/state/lterm/session.json (serde)
+├── control/           # AI control channel (UI-agnostic)
+│   ├── mod.rs         # request/response protocol + socket path
+│   ├── server.rs      # Unix socket server inside the GUI
+│   ├── mcp.rs         # MCP stdio server (JSON-RPC 2.0)
+│   └── tools.rs       # tool catalogue (single source of truth)
 ├── term/              # terminal core - no UI dependencies
 │   ├── pty.rs         # shell process + PTY reader thread
 │   ├── emulator.rs    # alacritty_terminal wrapper, render Snapshot

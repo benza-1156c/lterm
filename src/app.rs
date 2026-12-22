@@ -13,6 +13,7 @@ use eframe::{
 
 use crate::{
     config::Config,
+    control::{self, ControlRequest, ControlResponse, tools},
     session::{SessionState, TabState},
     term::{Emulator, OutputSink, PtySession, TermEvent, Waker, keys},
     ui::{
@@ -45,6 +46,8 @@ pub struct App {
     show_help: bool,
     custom_frame: bool,
     window_title: String,
+    control_rx: Option<Receiver<control::server::Incoming>>,
+    owns_control_socket: bool,
 }
 
 impl App {
@@ -60,6 +63,18 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let waker: Waker = Arc::new(move || ctx.request_repaint());
 
+        let (control_rx, owns_control_socket) = match control::server::spawn(Arc::clone(&waker)) {
+            Ok(Some(rx)) => (Some(rx), true),
+            Ok(None) => (None, false),
+            Err(err) => {
+                // Another instance may legitimately own the socket.
+                if err.kind() != std::io::ErrorKind::AddrInUse {
+                    eprintln!("lterm: control channel disabled: {err}");
+                }
+                (None, false)
+            }
+        };
+
         let mut app = Self {
             config,
             waker,
@@ -71,6 +86,8 @@ impl App {
             show_help: false,
             custom_frame,
             window_title: "lterm".to_owned(),
+            control_rx,
+            owns_control_socket,
         };
 
         for tab in session.tabs {
@@ -89,8 +106,8 @@ impl App {
         self.open_tab_inner(tab.cwd, title, &tab.scrollback);
     }
 
-    fn open_tab(&mut self, cwd: Option<PathBuf>, title: Option<String>) {
-        self.open_tab_inner(cwd, title, &[]);
+    fn open_tab(&mut self, cwd: Option<PathBuf>, title: Option<String>) -> Option<usize> {
+        self.open_tab_inner(cwd, title, &[])
     }
 
     /// Create a tab: emulator first (so saved scrollback is replayed before
@@ -100,7 +117,7 @@ impl App {
         cwd: Option<PathBuf>,
         title: Option<String>,
         scrollback: &[String],
-    ) {
+    ) -> Option<usize> {
         let (cols, rows) = self.grid_size;
         let (term_tx, term_rx) = std::sync::mpsc::channel();
         let mut emulator = Emulator::new(cols, rows, self.config.scrollback, term_tx);
@@ -141,8 +158,12 @@ impl App {
                     dead: false,
                 });
                 self.active = self.tabs.len() - 1;
+                Some(self.active)
             }
-            Err(err) => self.notice = Some(format!("cannot start shell: {err}")),
+            Err(err) => {
+                self.notice = Some(format!("cannot start shell: {err}"));
+                None
+            }
         }
     }
 
@@ -315,6 +336,116 @@ impl App {
         }
     }
 
+    /// Execute one request coming from the MCP bridge.
+    fn handle_control(&mut self, ctx: &Context, request: ControlRequest) -> ControlResponse {
+        let params = &request.params;
+        match request.method.as_str() {
+            tools::LIST_TABS => ControlResponse::ok(serde_json::json!(
+                self.tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, tab)| serde_json::json!({
+                        "index": index,
+                        "title": tab.title,
+                        "cwd": tab.pty.cwd(),
+                        "active": index == self.active,
+                        "dead": tab.dead,
+                    }))
+                    .collect::<Vec<_>>()
+            )),
+            tools::NEW_TAB => {
+                let cwd = params
+                    .get("cwd")
+                    .and_then(|value| value.as_str())
+                    .map(PathBuf::from);
+                let title = params
+                    .get("title")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_owned);
+                match self.open_tab(cwd, title) {
+                    Some(index) => ControlResponse::ok(serde_json::json!({ "index": index })),
+                    None => ControlResponse::error(
+                        self.notice
+                            .clone()
+                            .unwrap_or_else(|| "failed to open tab".to_owned()),
+                    ),
+                }
+            }
+            tools::CLOSE_TAB => match self.tab_index(params.get("index")) {
+                Some(index) => {
+                    self.close_tab(index, ctx);
+                    ControlResponse::ok(serde_json::json!({ "closed": index }))
+                }
+                None => ControlResponse::error("invalid tab index"),
+            },
+            tools::FOCUS_TAB => match self.tab_index(params.get("index")) {
+                Some(index) => {
+                    self.active = index;
+                    ControlResponse::ok(serde_json::json!({ "active": index }))
+                }
+                None => ControlResponse::error("invalid tab index"),
+            },
+            tools::SEND_TEXT | tools::RUN_COMMAND => {
+                let run = request.method == tools::RUN_COMMAND;
+                let key = if run { "command" } else { "text" };
+                let Some(text) = params.get(key).and_then(|value| value.as_str()) else {
+                    return ControlResponse::error(format!("missing string parameter '{key}'"));
+                };
+                let Some(index) = self.tab_index(params.get("tab")) else {
+                    return ControlResponse::error("invalid tab index");
+                };
+                let mut payload = text.to_owned();
+                if run {
+                    payload.push('\r');
+                }
+                let Some(tab) = self.tabs.get_mut(index) else {
+                    return ControlResponse::error("invalid tab index");
+                };
+                match tab.pty.write(payload.as_bytes()) {
+                    Ok(()) => {
+                        tab.emulator.scroll_to_bottom();
+                        ControlResponse::ok(serde_json::json!({
+                            "tab": index,
+                            "bytes": payload.len(),
+                        }))
+                    }
+                    Err(err) => ControlResponse::error(format!("write failed: {err}")),
+                }
+            }
+            tools::READ_SCREEN => match self.tab_index(params.get("tab")) {
+                Some(index) => ControlResponse::ok(serde_json::Value::String(
+                    self.tabs[index].emulator.screen_text(),
+                )),
+                None => ControlResponse::error("invalid tab index"),
+            },
+            tools::READ_SCROLLBACK => {
+                let lines = params
+                    .get("lines")
+                    .and_then(|value| value.as_u64())
+                    .unwrap_or(200)
+                    .min(10_000) as usize;
+                match self.tab_index(params.get("tab")) {
+                    Some(index) => ControlResponse::ok(serde_json::json!(
+                        self.tabs[index].emulator.dump_scrollback(lines)
+                    )),
+                    None => ControlResponse::error("invalid tab index"),
+                }
+            }
+            other => ControlResponse::error(format!("unknown method: {other}")),
+        }
+    }
+
+    /// Resolve an optional tab index: `None` means the active tab.
+    fn tab_index(&self, value: Option<&serde_json::Value>) -> Option<usize> {
+        match value {
+            None => (!self.tabs.is_empty()).then_some(self.active),
+            Some(value) => value
+                .as_u64()
+                .map(|index| index as usize)
+                .filter(|index| *index < self.tabs.len()),
+        }
+    }
+
     fn save_session(&mut self, ctx: &Context) {
         let tabs: Vec<TabState> = self
             .tabs
@@ -356,6 +487,13 @@ impl eframe::App for App {
         let ctx = &ctx;
 
         self.pump_tabs();
+        if let Some(rx) = self.control_rx.take() {
+            while let Ok(incoming) = rx.try_recv() {
+                let response = self.handle_control(ctx, incoming.request);
+                let _ = incoming.reply.send(response);
+            }
+            self.control_rx = Some(rx);
+        }
         let shortcuts = self.take_shortcuts(ctx);
         self.apply_shortcuts(ctx, shortcuts);
 
@@ -491,6 +629,14 @@ fn help_ui(ui: &mut egui::Ui) {
         .small()
         .color(theme::MUTED),
     );
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        if self.owns_control_socket {
+            let _ = std::fs::remove_file(control::socket_path());
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

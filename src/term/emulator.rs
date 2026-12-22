@@ -250,6 +250,21 @@ impl Emulator {
         }
     }
 
+    /// Plain text of the visible screen.
+    pub fn screen_text(&self) -> String {
+        let snapshot = self.snapshot();
+        let mut out = String::new();
+        for runs in &snapshot.lines {
+            let mut line = String::new();
+            for run in runs {
+                line.push_str(&run.text);
+            }
+            out.push_str(line.trim_end());
+            out.push('\n');
+        }
+        out.trim_end_matches('\n').to_string()
+    }
+
     /// Plain-text dump of the scrollback history (oldest first).
     ///
     /// Used by the session persistence layer. Text is sanitized so that it can

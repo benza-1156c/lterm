@@ -1,12 +1,7 @@
-mod app;
-mod config;
-mod platform;
-mod session;
-mod term;
-mod ui;
-
 use anyhow::Result;
 use eframe::egui;
+
+use lterm::{app, config, session};
 
 fn main() -> Result<()> {
     let config = config::Config::load();
