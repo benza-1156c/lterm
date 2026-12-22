@@ -33,7 +33,10 @@ sed -i "s/^pkgver=.*/pkgver=$version/" packaging/arch/PKGBUILD packaging/aur/PKG
 # Refresh Cargo.lock without building.
 cargo check -q
 
-git add Cargo.toml Cargo.lock packaging/arch/PKGBUILD packaging/aur/PKGBUILD
+# Regenerate the AUR metadata so it matches the new version.
+( cd packaging/aur && makepkg --printsrcinfo > .SRCINFO )
+
+git add Cargo.toml Cargo.lock packaging/arch/PKGBUILD packaging/aur/PKGBUILD packaging/aur/.SRCINFO
 git commit -q -m "Release v$version"
 git tag -a "v$version" -m "v$version"
 

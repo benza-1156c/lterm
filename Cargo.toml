@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 description = "Lightweight tabbed terminal with session restore"
 license = "MIT"
+repository = "https://github.com/benza-1156c/lterm"
+homepage = "https://github.com/benza-1156c/lterm"
 
 [dependencies]
 alacritty_terminal = "0.26.0"
